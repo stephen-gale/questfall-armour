@@ -1,0 +1,68 @@
+# Publishes the live game's armour, models/wear and models/tiers of stephen-gale/questfall, as a site of its own:
+# GitHub Pages holds 1 GB a site, and the game was nearly there. How it works: docs/armour-site.md in that repo.
+# Nothing is kept here: it takes the commit of the last deploy that went live, and stops if its armour is up already.
+name: Publish the armour
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.pack.outputs.changed }}
+    steps:
+      - id: live
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api 'repos/stephen-gale/questfall/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=1' --jq '.workflow_runs[0].head_sha')
+          echo "The live game: $sha"
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: stephen-gale/questfall
+          ref: ${{ steps.live.outputs.sha }}
+          sparse-checkout: |
+            scripts
+            public/models/wear
+            public/models/tiers
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: pack
+        run: |
+          [ -f scripts/armour-site.mjs ] || exit 0 # (a game from before this site)
+          node scripts/armour-site.mjs out
+          curl -sf "https://stephen-gale.github.io/questfall-armour/list.json?$GITHUB_RUN_ID" -o live.json || true
+          if cmp -s live.json out/list.json; then echo "Nothing new."; else echo "changed=1" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.pack.outputs.changed
+        uses: actions/configure-pages@v5
+      - if: steps.pack.outputs.changed
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: out
+  deploy:
+    needs: build
+    if: needs.build.outputs.changed
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
